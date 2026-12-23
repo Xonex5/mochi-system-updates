@@ -1,0 +1,59 @@
+# The packages waiting for an update on Arch and CachyOS, whether the system
+# needs a reboot, and which packages need a rebuild. It only reads: the Update
+# button opens a terminal with the system's own upgrade.
+
+[plugin]
+id = "system-updates"
+name = "System updates"
+version = "0.1.0"
+description = "Waiting package updates, and when to reboot or rebuild, on Arch and CachyOS"
+authors = ["Xonex5"]
+api = 1
+
+[backend]
+exec = "bin/system-updates"
+build = "cargo build --release --locked --target-dir target && install -Dm755 target/release/system-updates bin/system-updates"
+# paru or yay, flatpak and checkrebuild are used when they're there.
+needs = ["pacman", "checkupdates"]
+
+[bubbles]
+area = "right"
+
+[[actions]]
+name = "status"
+description = "Print the waiting updates, and what needs a reboot or a rebuild"
+
+[[actions]]
+name = "refresh"
+description = "Look for updates now, and return once the result is there"
+
+[[actions]]
+name = "update"
+description = "Open a terminal running the full upgrade, which asks before it changes anything"
+
+[[contributions]]
+target = "control-center"
+kind = "card"
+id = "card"
+view = "Card"
+title = "System updates"
+icon = "deployed_code_update"
+order = 70
+options = { span = 1, rows = 1 }
+
+[[contributions]]
+target = "control-center"
+kind = "page"
+id = "page"
+view = "Page"
+title = "System updates"
+icon = "deployed_code_update"
+order = 70
+
+[settings.interval_hours]
+min = 1
+max = 48
+
+[settings.bubble_from]
+min = 0
+max = 1000

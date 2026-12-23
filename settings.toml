@@ -1,0 +1,14 @@
+# System updates: the packages waiting for an update, whether the system needs
+# a reboot, and which packages need a rebuild. Needs pacman-contrib.
+[module.system-updates]
+# How often to look for updates, in hours. It also looks when pacman finishes.
+# interval_hours = 6
+# Show the bubble from this many updates on. 0 never shows it for updates; a
+# reboot that is needed shows it either way.
+# bubble_from = 500
+# The terminal the Update button opens, like ["kitty"] or ["foot", "-T", "Upgrade"].
+# Empty takes $TERMINAL, or the first of kitty, ghostty, alacritty and foot.
+# terminal = []
+# What the Update button runs, in sh, like "paru -Syu && flatpak update".
+# Empty takes paru -Syu, yay -Syu or sudo pacman -Syu, whichever is installed.
+# command = ""
