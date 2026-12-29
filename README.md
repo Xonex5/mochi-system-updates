@@ -64,7 +64,7 @@ looked at.
 
    ```toml
    [plugins.system-updates]
-   source = "path:plugins/system-updates"
+   source = "git:github.com/Xonex5/mochi-system-updates"
    ```
 
 2. `mochi plugins install system-updates --yes` builds it.
