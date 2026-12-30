@@ -26,6 +26,8 @@ pub struct System {
     /// How long pacman must be done before its changes are read: a helper
     /// runs it several times.
     pub settle: Duration,
+    /// How often to see whether the page's "Checked 5 min ago" still holds.
+    pub tick: Duration,
 }
 
 impl System {
@@ -48,6 +50,7 @@ impl System {
             terminal: variable("TERMINAL").and_then(|value| value.into_string().ok()),
             first: Duration::from_secs(3 * 60),
             settle: Duration::from_secs(10),
+            tick: Duration::from_secs(60),
         }
     }
 
@@ -122,6 +125,7 @@ pub mod fake {
                 terminal: None,
                 first: Duration::ZERO,
                 settle: Duration::from_millis(50),
+                tick: Duration::from_millis(100),
             };
             Self { root, system }
         }

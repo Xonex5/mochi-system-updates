@@ -1,7 +1,6 @@
 //! The last result: kept in a file across restarts, and shaped for the views.
 
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use mochi_sdk::{Value, json};
@@ -137,52 +136,67 @@ impl Saved {
             .collect()
     }
 
-    /// The part of the published state that follows from the results.
-    pub fn view(&self, kernels: &[String]) -> Value {
-        let mut rows = Vec::new();
-        let mut list = |group: &str, marks: bool, packages: &mut dyn Iterator<Item = &Package>| {
-            let mut packages: Vec<(Option<&str>, &Package)> = packages
-                .map(|package| {
-                    let mark = marks.then(|| mark(&package.name, kernels)).flatten();
-                    (mark, package)
-                })
-                .collect();
-            // The kernel, the driver and Mochi's own first, then by name.
-            let rank = |mark: Option<&str>| match mark {
-                Some("kernel") => 0,
-                Some("graphics") => 1,
-                Some(_) => 2,
-                None => 3,
-            };
-            packages.sort_by(|(a, one), (b, other)| {
-                (rank(*a), one.name.to_lowercase(), &one.id).cmp(&(
-                    rank(*b),
-                    other.name.to_lowercase(),
-                    &other.id,
-                ))
-            });
-            for (mark, package) in packages {
-                rows.push(json!({
-                    "key": format!("{group}/{}", package.id),
-                    "group": group,
-                    "name": package.name,
-                    "old": package.old.as_deref().unwrap_or_default(),
-                    "new": package.new.as_deref().unwrap_or_default(),
-                    "mark": mark.unwrap_or_default(),
-                }));
-            }
-        };
-        list(REBUILD, false, &mut self.rebuilds().iter());
-        for (id, _, source) in self.updates() {
-            list(id, id != "flatpak", &mut source.packages.iter());
-        }
-        list("held", true, &mut self.held());
+    /// When the results are from, in a few words, or nothing before the
+    /// first.
+    pub fn checked(&self, now: u64) -> Option<String> {
+        Some(ago(now.saturating_sub(self.checked_at()?)))
+    }
 
-        let mut hasher = DefaultHasher::new();
-        Value::from(rows.clone()).to_string().hash(&mut hasher);
+    /// `Repositories 372 · AUR 5`, or why there is nothing to count: the
+    /// card's second line.
+    fn summary(&self) -> String {
+        let split: Vec<String> = self
+            .updates()
+            .filter(|(.., source)| !source.packages.is_empty())
+            .map(|(_, title, source)| format!("{title} {}", source.packages.len()))
+            .collect();
+        let text = if split.is_empty() {
+            self.errors().into_iter().next().unwrap_or_default()
+        } else {
+            split.join(" · ")
+        };
+        head(&text, SUMMARY)
+    }
+
+    /// The part of the published state that follows from the results.
+    pub fn view(&self, kernels: &[String], now: u64) -> Value {
+        let mut groups = Vec::new();
+        let mut lines = 0;
+        let mut list = |id: &str, title: &str, marks: bool, packages: Vec<&Package>| {
+            if packages.is_empty() {
+                return;
+            }
+            lines += packages.len() + 1;
+            let title = format!("{title} · {}", packages.len());
+            groups.push(group(id, &title, packages, |package| {
+                marks.then(|| mark(&package.name, kernels)).flatten()
+            }));
+        };
+        list(
+            REBUILD,
+            "Need a rebuild",
+            false,
+            self.rebuilds().iter().collect(),
+        );
+        for (id, title, source) in self.updates() {
+            let flatpak = id == "flatpak";
+            let title = if flatpak {
+                "Flatpak · updated by flatpak update"
+            } else {
+                title
+            };
+            list(id, title, !flatpak, source.packages.iter().collect());
+        }
+        list(
+            "held",
+            "Held back by IgnorePkg, not counted",
+            true,
+            self.held().collect(),
+        );
         json!({
             "count": self.count(),
             "checked_at": self.checked_at(),
+            "checked": self.checked(now),
             "sources": self
                 .updates()
                 .map(|(id, title, source)| json!({
@@ -191,13 +205,13 @@ impl Saved {
                     "count": source.packages.len(),
                 }))
                 .collect::<Vec<_>>(),
+            "summary": self.summary(),
             "rebuild": self.rebuilds().len(),
             "held": self.held().count(),
             "errors": self.errors(),
-            "rows": rows,
-            // Changes with `rows` and only then, so the page knows when to
-            // go through them.
-            "list": format!("{:x}", hasher.finish()),
+            "groups": groups,
+            // The packages and the groups' titles: how tall the list is.
+            "lines": lines,
         })
     }
 
@@ -249,6 +263,93 @@ impl Saved {
     }
 }
 
+/// The longest name, versions and second line of the card, in characters.
+/// The views can't cut a text themselves.
+const NAME: usize = 48;
+const VERSIONS: usize = 60;
+const SUMMARY: usize = 42;
+
+/// The packages of one title, the kernel, the driver and Mochi first,
+/// then by name.
+///
+/// Those with a mark are a row each. The others are two texts, the names and
+/// the versions, a line each with an empty one in between. A view draws
+/// every row it has on every frame, and copies the state for each value it
+/// reads: 400 packages as rows take 16 ms a frame, and as texts 2 ms.
+fn group<'a>(
+    id: &str,
+    title: &str,
+    packages: Vec<&'a Package>,
+    mark: impl Fn(&Package) -> Option<&'a str>,
+) -> Value {
+    let mut packages: Vec<(Option<&str>, &Package)> = packages
+        .into_iter()
+        .map(|package| (mark(package), package))
+        .collect();
+    packages.sort_by_cached_key(|(mark, package)| {
+        let rank = match mark {
+            Some("kernel") => 0,
+            Some("graphics") => 1,
+            Some(_) => 2,
+            None => 3,
+        };
+        (rank, package.name.to_lowercase(), package.id.clone())
+    });
+    let mut marked = Vec::new();
+    let (mut names, mut changes) = (Vec::new(), Vec::new());
+    for (mark, package) in packages {
+        let name = head(&package.name, NAME);
+        // A rebuild has no version to change to.
+        let change = if id == REBUILD {
+            String::new()
+        } else {
+            tail(&change(package), VERSIONS)
+        };
+        match mark {
+            Some(mark) => marked.push(json!({ "name": name, "change": change, "mark": mark })),
+            None => {
+                names.push(name);
+                changes.push(change);
+            }
+        }
+    }
+    json!({
+        "id": id,
+        "title": title,
+        "marked": marked,
+        "names": names.join("\n\n"),
+        "changes": changes.join("\n\n"),
+    })
+}
+
+/// `1.0-1 → 1.1-1`. Flatpak runtimes often have no version, or get a new
+/// build of the same one.
+fn change(package: &Package) -> String {
+    match (package.old.as_deref(), package.new.as_deref()) {
+        (_, None | Some("")) => "new build".to_owned(),
+        (Some(old), Some(new)) if old == new => format!("{new}, new build"),
+        (None | Some(""), Some(new)) => new.to_owned(),
+        (Some(old), Some(new)) => format!("{old} → {new}"),
+    }
+}
+
+/// `text` in at most `longest` characters, its end cut off.
+fn head(text: &str, longest: usize) -> String {
+    if text.chars().count() <= longest {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(longest - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// `text` in at most `longest` characters, its start cut off.
+fn tail(text: &str, longest: usize) -> String {
+    match text.chars().count().checked_sub(longest) {
+        None | Some(0) => text.to_owned(),
+        Some(over) => format!("…{}", text.chars().skip(over + 1).collect::<String>()),
+    }
+}
+
 fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => "just now".into(),
@@ -274,7 +375,7 @@ mod tests {
                 (
                     "repos",
                     found(
-                        "bash 5.2-1 -> 5.3-1\nqt6-base 6.12.1-2 -> 6.12.2-1\nmesa 1-1 -> 2-1\n\
+                        "bash 5.2-1 -> 5.3-1\nmochi 0.5.0-1 -> 0.5.1-1\nmesa 1-1 -> 2-1\n\
                          linux-cachyos 7.3.1-1 -> 7.4.0-2 [ignored]",
                     ),
                 ),
@@ -316,7 +417,7 @@ mod tests {
         let mut saved = saved();
         let versions = [
             ("bash", "5.3-1"),
-            ("qt6-base", "6.12.1-2"),
+            ("mochi", "0.5.0-1"),
             ("quickemu", "4.9.9-2"),
             ("linux-cachyos", "7.4.0-2"),
         ];
@@ -334,28 +435,119 @@ mod tests {
     #[test]
     fn lists_what_matters_first() {
         let saved = saved();
-        let view = saved.view(&["linux-cachyos".into()]);
-        let rows: Vec<(&str, &str)> = view["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| (row["key"].as_str().unwrap(), row["mark"].as_str().unwrap()))
-            .collect();
+        let view = saved.view(&["linux-cachyos".into()], 1300);
         assert_eq!(
-            rows,
-            [
-                ("rebuild/wepapered-git", ""),
-                ("repos/mesa", "graphics"),
-                ("repos/qt6-base", "mochi"),
-                ("repos/bash", ""),
-                ("aur/quickemu", ""),
-                ("held/linux-cachyos", "kernel"),
-            ]
+            view["groups"],
+            json!([
+                {
+                    "id": "rebuild",
+                    "title": "Need a rebuild · 1",
+                    "marked": [],
+                    "names": "wepapered-git",
+                    "changes": "",
+                },
+                {
+                    "id": "repos",
+                    "title": "Repositories · 3",
+                    "marked": [
+                        { "name": "mesa", "change": "1-1 → 2-1", "mark": "graphics" },
+                        { "name": "mochi", "change": "0.5.0-1 → 0.5.1-1", "mark": "mochi" },
+                    ],
+                    "names": "bash",
+                    "changes": "5.2-1 → 5.3-1",
+                },
+                {
+                    "id": "aur",
+                    "title": "AUR · 1",
+                    "marked": [],
+                    "names": "quickemu",
+                    "changes": "4.9.9-2 → 4.9.10-1",
+                },
+                {
+                    "id": "held",
+                    "title": "Held back by IgnorePkg, not counted · 1",
+                    "marked": [
+                        { "name": "linux-cachyos", "change": "7.3.1-1 → 7.4.0-2", "mark": "kernel" },
+                    ],
+                    "names": "",
+                    "changes": "",
+                },
+            ])
         );
+        assert_eq!(view["lines"], 6 + 4);
         assert_eq!(view["count"], 4);
         assert_eq!(view["held"], 1);
-        assert_eq!(view["list"], saved.view(&["linux-cachyos".into()])["list"]);
-        assert_ne!(view["list"], Saved::default().view(&[])["list"]);
+        assert_eq!(view["checked"], "5 min ago");
+        assert_eq!(view["summary"], "Repositories 3 · AUR 1");
+        let nothing = Saved::default().view(&[], 1300);
+        assert_eq!(
+            (&nothing["checked"], &nothing["lines"], &nothing["summary"]),
+            (&Value::Null, &json!(0), &json!(""))
+        );
+    }
+
+    #[test]
+    fn a_name_and_its_versions_are_on_the_same_line() {
+        let names: Vec<String> = (0..400).map(|number| format!("p{number:03}")).collect();
+        let lines: String = names
+            .iter()
+            .map(|name| format!("{name} 1-1 -> {name}-1\n"))
+            .collect();
+        let mut saved = Saved::default();
+        saved.take(vec![("repos", found(&lines))], 1000);
+        let view = saved.view(&[], 1000);
+        let text = |key: &str| view["groups"][0][key].as_str().unwrap().to_owned();
+        assert_eq!(text("names"), names.join("\n\n"));
+        assert_eq!(
+            text("changes"),
+            names
+                .iter()
+                .map(|name| format!("1-1 → {name}-1"))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        );
+        assert_eq!(view["lines"], 401);
+    }
+
+    #[test]
+    fn says_what_changes() {
+        let text = |old: Option<&str>, new: Option<&str>| {
+            change(&Package {
+                id: "a".into(),
+                name: "a".into(),
+                old: old.map(str::to_owned),
+                new: new.map(str::to_owned),
+            })
+        };
+        assert_eq!(text(Some("1-1"), Some("2-1")), "1-1 → 2-1");
+        assert_eq!(text(None, Some("2-1")), "2-1");
+        assert_eq!(text(Some("2-1"), Some("2-1")), "2-1, new build");
+        assert_eq!(text(Some("2-1"), None), "new build");
+        assert_eq!(text(None, None), "new build");
+    }
+
+    #[test]
+    fn cuts_long_texts() {
+        assert_eq!(
+            (head("abcd", 4), tail("abcd", 4)),
+            ("abcd".into(), "abcd".into())
+        );
+        assert_eq!(
+            (head("abc de", 5), tail("abcdé", 4)),
+            ("abc…".into(), "…cdé".into())
+        );
+        let mut saved = Saved::default();
+        saved.take(
+            vec![(
+                "repos",
+                Err("couldn't fetch the databases, offline or a mirror is down".into()),
+            )],
+            1000,
+        );
+        assert_eq!(
+            saved.view(&[], 1000)["summary"],
+            "Repositories: couldn't fetch the database…"
+        );
     }
 
     #[test]

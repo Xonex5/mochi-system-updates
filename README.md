@@ -13,9 +13,9 @@ Mochi's builtin `updater` is something else: it follows Mochi's own releases.
 - A card with the count, split by source, a red mark when a reboot is needed
   and the number of packages to rebuild.
 - A page with every package and its old and new version, grouped by source.
-  The kernel, the graphics driver and what Mochi runs on (`quickshell`,
-  `qt6-base` and the like) are marked and come first in their group. Packages
-  in pacman's `IgnorePkg` are listed at the end and not counted.
+  The kernel, the graphics driver and Mochi are marked and come first in
+  their group. Packages in pacman's `IgnorePkg` are listed at the end and not
+  counted.
 - A bubble when a reboot is needed, or from `bubble_from` updates on. A click
   opens the page.
 
@@ -53,6 +53,7 @@ looked at.
 
 ## Needs
 
+- Mochi 0.5.0 or newer. The last version for Mochi 0.4.8 is commit `0f955b1`.
 - `pacman-contrib` for `checkupdates`.
 - Optional: `paru` or `yay`, `flatpak`, `rebuild-detector`.
 - A terminal: kitty, ghostty, alacritty, foot, or another in `$TERMINAL` or
@@ -97,6 +98,6 @@ you press Enter.
 
 ## Mochi updates
 
-`Cargo.toml` builds against the SDK of Mochi 0.4.8 (`mochi-sdk`, tag `v0.4.8`
+`Cargo.toml` builds against the SDK of Mochi 0.5.0 (`mochi-sdk`, tag `v0.5.0`
 of DavidutzDev/mochi): bump the tag to the installed release, then run
 `cargo update -p mochi-sdk`, since the build uses `--locked`.

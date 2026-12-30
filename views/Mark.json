@@ -1,0 +1,28 @@
+{
+  "root": {
+    "type": "stack",
+    "children": [
+      {
+        "type": "row",
+        "height": 19,
+        "padding-x": "small",
+        "gap": "tiny",
+        "radius": "full",
+        "background": "=payload[2]",
+        "opacity": 0.18,
+        "children": [
+          {"type": "symbol", "if": "=payload[0]", "name": "=payload[0]", "size": 13, "color": "transparent"},
+          {"type": "text", "text": "=payload[1]", "size": "caption", "weight": "label", "color": "transparent"}
+        ]
+      },
+      {
+        "type": "row",
+        "gap": "tiny",
+        "children": [
+          {"type": "symbol", "if": "=payload[0]", "name": "=payload[0]", "size": 13, "color": "=payload[2]"},
+          {"type": "text", "text": "=payload[1]", "size": "caption", "weight": "label", "color": "=payload[2]"}
+        ]
+      }
+    ]
+  }
+}

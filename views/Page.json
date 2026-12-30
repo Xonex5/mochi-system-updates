@@ -1,0 +1,149 @@
+{
+  "root": {
+    "type": "column",
+    "align": "stretch",
+    "gap": "small",
+    "children": [
+      {
+        "type": "row",
+        "height": "control",
+        "gap": "tiny",
+        "children": [
+          {
+            "type": "text",
+            "grow": true,
+            "text": "=payload.checked_at == null ? (payload.checking ? 'Looking for updates…' : 'Not checked yet') : payload.count == 0 ? 'Up to date' : payload.count == 1 ? '1 update' : format('{} updates', payload.count)",
+            "size": "title",
+            "weight": "title"
+          },
+          {
+            "type": "text",
+            "if": "=payload.checked",
+            "padding-x": "small",
+            "text": "=format('Checked {}', payload.checked)",
+            "size": "caption",
+            "color": "muted"
+          },
+          {
+            "type": "button",
+            "text": "=payload.checking ? 'Checking…' : 'Refresh'",
+            "icon": "refresh",
+            "tone": "ghost",
+            "disabled": "=payload.checking",
+            "on-click": {"command": ["system-updates", "refresh"]}
+          },
+          {
+            "type": "button",
+            "text": "Update",
+            "icon": "terminal",
+            "tone": "=payload.count > 0 ? 'accent' : 'neutral'",
+            "on-click": {"command": ["system-updates", "update"]}
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "if": "=len(payload.reboot) > 0",
+        "gap": "medium",
+        "padding-x": "medium",
+        "padding-y": "small",
+        "radius": "field",
+        "background": "surface",
+        "children": [
+          {"type": "symbol", "name": "reboot", "size": 20, "color": "danger"},
+          {
+            "type": "column",
+            "grow": true,
+            "align": "stretch",
+            "children": [
+              {"type": "text", "text": "Reboot needed", "weight": "title"},
+              {"type": "text", "for": "=payload.reboot", "wrap": true, "text": "=format('{}.', item)", "size": "caption", "color": "muted"}
+            ]
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "if": "=payload.launch_error",
+        "wrap": true,
+        "text": "=payload.launch_error",
+        "size": "caption",
+        "color": "danger"
+      },
+      {
+        "type": "text",
+        "for": "=payload.errors",
+        "wrap": true,
+        "text": "=item",
+        "size": "caption",
+        "color": "danger"
+      },
+      {
+        "type": "row",
+        "if": "=payload.lines == 0",
+        "height": 72,
+        "justify": "center",
+        "children": [
+          {
+            "type": "text",
+            "text": "=payload.checked_at == null ? 'The first check comes a few minutes after the start' : 'Nothing to update'",
+            "color": "muted"
+          }
+        ]
+      },
+      {
+        "type": "scroll",
+        "if": "=payload.lines > 0",
+        "height": "=min(payload.lines * 32, max(160, 400 - (len(payload.reboot) > 0 ? 40 + len(payload.reboot) * 14 : 0) - (len(payload.errors) + (payload.launch_error ? 1 : 0)) * 22))",
+        "children": [
+          {
+            "type": "column",
+            "for": "=payload.groups",
+            "as": "group",
+            "key": "=group.id",
+            "align": "stretch",
+            "padding-x": "small",
+            "children": [
+              {
+                "type": "row",
+                "height": "control",
+                "children": [
+                  {"type": "text", "text": "=group.title", "size": "caption", "weight": "title", "color": "muted"}
+                ]
+              },
+              {
+                "type": "row",
+                "for": "=group.marked",
+                "key": "=item.name",
+                "height": "control",
+                "gap": "small",
+                "children": [
+                  {"type": "text", "text": "=item.name", "weight": "title"},
+                  {
+                    "type": "view",
+                    "module": "system-updates",
+                    "view": "Mark",
+                    "payload": "=['', item.mark == 'kernel' ? 'Kernel' : item.mark == 'graphics' ? 'Graphics' : 'Mochi', 'accent']"
+                  },
+                  {"type": "spacer"},
+                  {"type": "text", "text": "=item.change", "color": "muted"}
+                ]
+              },
+              {
+                "type": "row",
+                "if": "=group.names",
+                "padding-y": "small",
+                "align": "start",
+                "justify": "between",
+                "children": [
+                  {"type": "text", "text": "=group.names"},
+                  {"type": "text", "text": "=group.changes", "align": "end", "color": "muted"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

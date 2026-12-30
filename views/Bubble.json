@@ -1,0 +1,16 @@
+{
+  "root": {
+    "type": "row",
+    "width": 26,
+    "height": 26,
+    "justify": "center",
+    "children": [
+      {
+        "type": "symbol",
+        "name": "=len(payload.reboot) > 0 ? 'reboot' : 'deployed_code_update'",
+        "size": 16,
+        "color": "=len(payload.reboot) > 0 ? 'danger' : 'foreground'"
+      }
+    ]
+  }
+}

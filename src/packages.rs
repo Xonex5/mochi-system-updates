@@ -143,12 +143,9 @@ pub fn mark(name: &str, kernels: &[String]) -> Option<&'static str> {
     {
         return Some("graphics");
     }
-    let shell = ["mochi", "quickshell"].iter().any(|shell| {
-        bare.strip_prefix(shell)
-            .is_some_and(|rest| ["", "-git", "-bin"].contains(&rest))
-    });
-    let qt = ["qt6-base", "qt6-declarative", "qt6-svg", "qt6-wayland"];
-    (shell || qt.contains(&bare)).then_some("mochi")
+    ["mochi", "mochi-git", "mochi-bin"]
+        .contains(&bare)
+        .then_some("mochi")
 }
 
 #[cfg(test)]
@@ -203,11 +200,17 @@ mod tests {
         assert_eq!(marked("lib32-nvidia-utils"), Some("graphics"));
         assert_eq!(marked("vulkan-radeon"), Some("graphics"));
         assert_eq!(marked("vulkan-tools"), None);
-        assert_eq!(marked("qt6-base"), Some("mochi"));
-        assert_eq!(marked("quickshell"), Some("mochi"));
+        assert_eq!(marked("mochi"), Some("mochi"));
         assert_eq!(marked("mochi-git"), Some("mochi"));
         assert_eq!(marked("mochi-theme-other"), None);
-        for name in ["linux-headers", "linux-firmware-nvidia", "bash"] {
+        // Mochi ran on Quickshell and Qt up to 0.4.8.
+        for name in [
+            "quickshell",
+            "qt6-base",
+            "linux-headers",
+            "linux-firmware-nvidia",
+            "bash",
+        ] {
             assert_eq!(marked(name), None, "{name}");
         }
     }

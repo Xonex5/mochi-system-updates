@@ -22,7 +22,7 @@ use mochi_sdk::{
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::check::Results;
 use crate::state::Saved;
@@ -145,6 +145,8 @@ async fn run(ctx: ModuleCtx, system: System) -> Result<(), mochi_sdk::Error> {
     app.reread();
     app.publish();
 
+    let mut tick = tokio::time::interval(app.system.tick);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let nap = Duration::from_secs(app.due.saturating_sub(now()).min(NAP));
         let settle = app.settle;
@@ -162,6 +164,7 @@ async fn run(ctx: ModuleCtx, system: System) -> Result<(), mochi_sdk::Error> {
                 app.settled();
             }
             () = tokio::time::sleep(nap), if !app.checking => app.look(),
+            _ = tick.tick() => app.age(),
         }
     }
 }
@@ -313,9 +316,17 @@ impl App {
         });
     }
 
+    /// The time since the last check moves on: every minute for an hour,
+    /// then every hour.
+    fn age(&mut self) {
+        if self.published["checked"] != json!(self.saved.checked(now())) {
+            self.publish();
+        }
+    }
+
     /// Publishes the state if it changed, and the bubble with it.
     fn publish(&mut self) {
-        let mut state = self.saved.view(&self.kernels);
+        let mut state = self.saved.view(&self.kernels, now());
         state["checking"] = json!(self.checking);
         state["reboot"] = json!(self.reboot);
         state["command"] = json!(launch::command(&self.system, &self.settings.command));
@@ -337,20 +348,34 @@ impl App {
             return;
         }
         let payload = json!({ "count": count, "reboot": self.reboot });
-        match &mut self.bubble {
-            Some((_, shown)) if *shown == payload => {}
-            Some((bubble, shown)) => {
-                self.ctx.update_bubble(*bubble, payload.clone());
-                *shown = payload;
-            }
-            None => {
-                let spec = BubbleSpec::new("Bubble")
-                    .key("updates")
-                    .area(Area::Right)
-                    .payload(payload.clone());
-                self.bubble = Some((self.ctx.show_bubble(spec), payload));
-            }
+        if self
+            .bubble
+            .as_ref()
+            .is_some_and(|(_, shown)| *shown == payload)
+        {
+            return;
         }
+        // Shown again under the same key, it takes the place of the last
+        // one, tooltip included.
+        let spec = BubbleSpec::new("Bubble")
+            .key("updates")
+            .area(Area::Right)
+            .tooltip(tooltip(count, !self.reboot.is_empty()))
+            .payload(payload.clone());
+        self.bubble = Some((self.ctx.show_bubble(spec), payload));
+    }
+}
+
+/// What the pointer resting on the bubble shows.
+fn tooltip(count: usize, reboot: bool) -> String {
+    let updates = match count {
+        1 => "1 update".to_owned(),
+        count => format!("{count} updates"),
+    };
+    match (reboot, count) {
+        (false, _) => updates,
+        (true, 0) => "Reboot needed".to_owned(),
+        (true, _) => format!("Reboot needed · {updates}"),
     }
 }
 

@@ -123,7 +123,9 @@ async fn refresh_answers_once_the_result_is_published() {
     assert_eq!(state["checking"], true);
     let state = mochid.result().await;
     assert_eq!(state["count"], 1);
-    assert_eq!(state["rows"][0]["new"], "5.3-1");
+    assert_eq!(state["groups"][0]["names"], "bash");
+    assert_eq!(state["groups"][0]["changes"], "5.2-1 → 5.3-1");
+    assert_eq!(state["checked"], "just now");
     assert_eq!(mochid.next().await, reply(1, None));
 
     mochid.act(2, "status").await;
@@ -179,16 +181,39 @@ async fn a_restart_shows_the_last_result_without_a_check() {
 }
 
 #[tokio::test]
+async fn the_time_since_the_check_moves_on_by_itself() {
+    let fake = machine();
+    let mut saved = Saved {
+        attempted_at: now(),
+        changed: fake.system.changed(),
+        ..Saved::default()
+    };
+    let checked = state::Source {
+        checked_at: Some(now() - 57),
+        ..Default::default()
+    };
+    saved.sources.insert("repos".into(), checked);
+    saved.save(&fake.system.saved).unwrap();
+    let mut mochid = Mochid::start(&fake.system, json!({})).await;
+    assert_eq!(mochid.result().await["checked"], "just now");
+    // Nothing in between, and nothing after it for the next minute.
+    assert_eq!(mochid.result().await["checked"], "1 min ago");
+    assert!(mochid.quiet().await);
+    mochid.stop().await;
+}
+
+#[tokio::test]
 async fn pacman_finishing_brings_a_check_and_the_reboot() {
     let fake = machine();
     let mut mochid = Mochid::start(&fake.system, json!({ "bubble_from": 1 })).await;
     mochid.result().await;
     mochid.act(1, "refresh").await;
     mochid.result().await;
-    let FromPlugin::ShowBubble { id: bubble, spec } = mochid.next().await else {
+    let FromPlugin::ShowBubble { spec: bubble, .. } = mochid.next().await else {
         panic!("expected the bubble");
     };
-    assert_eq!(spec.payload, json!({ "count": 1, "reboot": [] }));
+    assert_eq!(bubble.payload, json!({ "count": 1, "reboot": [] }));
+    assert_eq!(bubble.tooltip.as_deref(), Some("1 update"));
     assert_eq!(mochid.next().await, reply(1, None));
 
     // Databases refreshed, nothing installed: no check.
@@ -217,13 +242,12 @@ async fn pacman_finishing_brings_a_check_and_the_reboot() {
     let state = mochid.result().await;
     let reboot = json!(["linux-cachyos was updated from 7.3.1-1 to 7.4.0-2"]);
     assert_eq!((&state["count"], &state["reboot"]), (&json!(0), &reboot));
-    assert_eq!(
-        mochid.next().await,
-        FromPlugin::UpdateBubble {
-            id: bubble,
-            payload: json!({ "count": 0, "reboot": reboot }),
-        }
-    );
+    let FromPlugin::ShowBubble { spec, .. } = mochid.next().await else {
+        panic!("expected the bubble again");
+    };
+    assert_eq!(spec.key, bubble.key);
+    assert_eq!(spec.payload, json!({ "count": 0, "reboot": reboot }));
+    assert_eq!(spec.tooltip.as_deref(), Some("Reboot needed"));
     // Then the check itself.
     assert_eq!(mochid.result().await["count"], 0);
     assert!(mochid.quiet().await);
@@ -266,6 +290,13 @@ async fn update_opens_the_terminal_or_says_why_not() {
             .contains("\nupgraded\n")
     );
     mochid.stop().await;
+}
+
+#[test]
+fn the_tooltip_says_what_waits() {
+    assert_eq!(tooltip(400, false), "400 updates");
+    assert_eq!(tooltip(1, true), "Reboot needed · 1 update");
+    assert_eq!(tooltip(0, true), "Reboot needed");
 }
 
 #[tokio::test]

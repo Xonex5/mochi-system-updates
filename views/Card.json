@@ -1,0 +1,44 @@
+{
+  "root": {
+    "type": "column",
+    "height": "row",
+    "justify": "center",
+    "align": "stretch",
+    "children": [
+      {
+        "type": "row",
+        "gap": "tiny",
+        "children": [
+          {
+            "type": "text",
+            "grow": true,
+            "text": "=payload.count == 1 ? '1 update' : payload.count > 1 ? format('{} updates', payload.count) : payload.checked_at != null ? 'Up to date' : payload.checking ? 'Checking…' : 'Not checked yet'",
+            "size": "title",
+            "weight": "title"
+          },
+          {
+            "type": "view",
+            "if": "=payload.rebuild > 0",
+            "module": "system-updates",
+            "view": "Mark",
+            "payload": "=['build', payload.rebuild, 'accent']"
+          },
+          {
+            "type": "view",
+            "if": "=len(payload.reboot) > 0",
+            "module": "system-updates",
+            "view": "Mark",
+            "payload": "=['reboot', 'Reboot', 'danger']"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "if": "=payload.summary",
+        "text": "=payload.summary",
+        "size": "caption",
+        "color": "muted"
+      }
+    ]
+  }
+}
