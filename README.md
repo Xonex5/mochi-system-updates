@@ -38,6 +38,25 @@ after 30 minutes, then an hour, up to the interval.
 When pacman finishes, updated packages leave the list after ten seconds,
 before the new check. Flatpak updates leave it at the next check.
 
+## When the upgrade can't go through
+
+pacman refuses the whole upgrade when one new package would leave an installed
+one without something it needs. After each check, the plugin works the upgrade
+out on its copy of the databases, without installing anything, and says so on
+the page before you start it.
+
+- When the repositories have a package with the name of what's missing, and the
+  upgrade goes through with it, the Update button installs it too. For example,
+  `dotnet-runtime` moved to version 11 while Pinta still needs
+  `dotnet-runtime-10.0`, so the button runs `paru -Syu dotnet-runtime-10.0`.
+  The page tells you what to add if you set a `command` of your own.
+- Otherwise the page says which package needs what. The upgrade goes through
+  once you update or remove that package.
+
+The plugin never picks a package that `IgnorePkg` keeps back. Two packages in
+conflict don't count as blocked, since pacman asks you about them in the
+terminal.
+
 ## When a reboot is needed
 
 - The running kernel's package was updated. Its modules directory in
@@ -82,7 +101,7 @@ In `[module.system-updates]`, see `settings.toml`:
 | `interval_hours` | `6` | Hours between two checks. |
 | `bubble_from` | `500` | The bubble shows from this many updates on; 0 for never. A needed reboot shows it either way. |
 | `terminal` | `[]` | The terminal, like `["kitty"]`. A single name gets the arguments that terminal needs before a command; several words are used as they are. Empty takes `$TERMINAL`, or the first of kitty, ghostty, alacritty and foot. |
-| `command` | `""` | What the Update button runs, in `sh`. Empty takes `paru -Syu`, `yay -Syu` or `sudo pacman -Syu`. For Flatpak too, set `"paru -Syu && flatpak update"`. |
+| `command` | `""` | What the Update button runs, in `sh`. Empty takes `paru -Syu`, `yay -Syu` or `sudo pacman -Syu`, with the packages the upgrade needs to go through. For Flatpak too, set `"paru -Syu && flatpak update"`. |
 
 ## Actions
 

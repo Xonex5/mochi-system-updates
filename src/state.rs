@@ -7,7 +7,7 @@ use mochi_sdk::{Value, json};
 use serde::{Deserialize, Serialize};
 
 use crate::check::{REBUILD, Results, SOURCES};
-use crate::packages::{Package, mark};
+use crate::packages::{Break, Package, Plan, mark};
 
 /// What a source last had. A check that fails leaves the packages and their
 /// time, and says why in `error`.
@@ -16,6 +16,8 @@ use crate::packages::{Package, mark};
 pub struct Source {
     pub packages: Vec<Package>,
     pub held: Vec<Package>,
+    /// For the repositories: whether their upgrade goes through.
+    pub plan: Plan,
     pub checked_at: Option<u64>,
     pub error: Option<String>,
 }
@@ -64,6 +66,7 @@ impl Saved {
                     source = Source {
                         packages: found.packages,
                         held: found.held,
+                        plan: found.plan,
                         checked_at: Some(now),
                         error: None,
                     }
@@ -89,8 +92,13 @@ impl Saved {
                 REBUILD => installed.contains_key(&package.name),
                 _ => true,
             };
+            let before = source.packages.len();
             source.packages.retain(waits);
             source.held.retain(waits);
+            // It was about another upgrade.
+            if source.packages.len() < before {
+                source.plan = Plan::default();
+            }
         }
     }
 
@@ -120,6 +128,53 @@ impl Saved {
         self.sources
             .get(REBUILD)
             .map_or(&[], |source| &source.packages)
+    }
+
+    /// The packages to install along with the upgrade, so it goes through.
+    pub fn with(&self) -> &[String] {
+        self.sources
+            .get("repos")
+            .map_or(&[], |repos| &repos.plan.with)
+    }
+
+    /// Why the upgrade needs those, or why it's blocked: a sentence for each
+    /// package it would break.
+    fn breaks(&self) -> Vec<String> {
+        self.sources
+            .get("repos")
+            .into_iter()
+            .flat_map(|repos| &repos.plan.breaks)
+            .map(reason)
+            .collect()
+    }
+
+    /// What the page says of the packages the upgrade would break, or nothing.
+    /// `own` is for an upgrade command of the user's, which stays as it is.
+    pub fn plan(&self, own: bool) -> Value {
+        let mut reasons = self.breaks();
+        if reasons.is_empty() {
+            return Value::Null;
+        }
+        let with = self.with().join(", ");
+        let blocked = with.is_empty();
+        let title = if blocked {
+            let name = self.sources["repos"].plan.breaks[0].name.as_str();
+            reasons.push(match reasons.len() {
+                1 => format!("It goes through once {name} is updated or removed"),
+                _ => "It goes through once these packages are updated or removed".to_owned(),
+            });
+            "The upgrade is blocked for now".to_owned()
+        } else if own {
+            format!("Add {with} to your upgrade command")
+        } else {
+            format!("Update also installs {with}")
+        };
+        json!({
+            "title": title,
+            // Whether the button runs into it.
+            "stops": blocked || own,
+            "reasons": reasons,
+        })
     }
 
     /// The oldest of the results shown, or nothing before the first.
@@ -243,6 +298,13 @@ impl Saved {
         if checking {
             lines.push("checking now".into());
         }
+        let breaks = self.breaks().join("; ");
+        if !self.with().is_empty() {
+            let with = self.with().join(", ");
+            lines.push(format!("the upgrade also installs {with}: {breaks}"));
+        } else if !breaks.is_empty() {
+            lines.push(format!("the upgrade is blocked: {breaks}"));
+        }
         for reason in reboot {
             lines.push(format!("reboot needed: {reason}"));
         }
@@ -322,6 +384,16 @@ fn group<'a>(
     })
 }
 
+/// `pinta needs dotnet-runtime-10.0, which dotnet-runtime 11.0.1-2 doesn't
+/// have`.
+fn reason(broken: &Break) -> String {
+    let Break { name, needs, cause } = broken;
+    match cause {
+        Some(cause) => format!("{name} needs {needs}, which {cause} doesn't have"),
+        None => format!("{name} needs {needs}, which the upgrade removes"),
+    }
+}
+
 /// `1.0-1 → 1.1-1`. Flatpak runtimes often have no version, or get a new
 /// build of the same one.
 fn change(package: &Package) -> String {
@@ -384,7 +456,7 @@ mod tests {
                     REBUILD,
                     Ok(Found {
                         packages: crate::packages::rebuilds("foreign\twepapered-git"),
-                        held: Vec::new(),
+                        ..Found::default()
                     }),
                 ),
             ],
@@ -561,6 +633,59 @@ mod tests {
              need a rebuild: wepapered-git\n\
              held back by IgnorePkg: linux-cachyos"
         );
+    }
+
+    #[test]
+    fn says_what_the_upgrade_breaks_until_it_ran() {
+        let broken = |name: &str, cause: Option<&str>| Break {
+            name: name.into(),
+            needs: "runtime-10".into(),
+            cause: cause.map(str::to_owned),
+        };
+        let mut repos = found("runtime 10-1 -> 11-1\nbash 5.2-1 -> 5.3-1").unwrap();
+        repos.plan = Plan {
+            breaks: vec![broken("paint", Some("runtime 11-1")), broken("b", None)],
+            with: vec!["runtime-10".into()],
+        };
+        let mut saved = Saved::default();
+        saved.take(vec![("repos", Ok(repos))], 1000);
+        let plan = saved.plan(false);
+        assert_eq!(plan["title"], "Update also installs runtime-10");
+        assert_eq!(
+            (&plan["stops"], plan["reasons"].as_array().unwrap().len()),
+            (&json!(false), 2)
+        );
+        let plan = saved.plan(true);
+        assert_eq!(plan["title"], "Add runtime-10 to your upgrade command");
+        assert_eq!(plan["stops"], true);
+        let reasons = "paint needs runtime-10, which runtime 11-1 doesn't have; \
+                       b needs runtime-10, which the upgrade removes";
+        let line = |saved: &Saved| {
+            let status = saved.status(&[], false, 1000);
+            status.lines().nth(2).map(str::to_owned)
+        };
+        assert_eq!(
+            line(&saved),
+            Some(format!("the upgrade also installs runtime-10: {reasons}"))
+        );
+        saved.sources.get_mut("repos").unwrap().plan.with.clear();
+        assert_eq!(
+            line(&saved),
+            Some(format!("the upgrade is blocked: {reasons}"))
+        );
+        // A check that fails leaves it, like the packages.
+        saved.take(vec![("repos", Err("offline".into()))], 2000);
+        let plan = saved.plan(false);
+        assert_eq!(plan["title"], "The upgrade is blocked for now");
+        assert_eq!(
+            plan["reasons"][2],
+            "It goes through once these packages are updated or removed"
+        );
+        saved.prune(&HashMap::from([
+            ("runtime".to_owned(), "11-1".to_owned()),
+            ("bash".to_owned(), "5.2-1".to_owned()),
+        ]));
+        assert_eq!(saved.plan(false), Value::Null);
     }
 
     #[test]

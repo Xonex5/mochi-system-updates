@@ -290,8 +290,13 @@ impl App {
         }
     }
 
+    /// What the Update button runs.
+    fn upgrade(&self) -> String {
+        launch::command(&self.system, &self.settings.command, self.saved.with())
+    }
+
     fn update(&self, command: ModuleCommand) {
-        let upgrade = launch::command(&self.system, &self.settings.command);
+        let upgrade = self.upgrade();
         let terminal = launch::terminal(&self.system, &self.settings.terminal);
         let (system, work) = (self.system.clone(), self.work.clone());
         tokio::spawn(async move {
@@ -329,7 +334,9 @@ impl App {
         let mut state = self.saved.view(&self.kernels, now());
         state["checking"] = json!(self.checking);
         state["reboot"] = json!(self.reboot);
-        state["command"] = json!(launch::command(&self.system, &self.settings.command));
+        state["command"] = json!(self.upgrade());
+        let own = !self.settings.command.trim().is_empty();
+        state["plan"] = self.saved.plan(own);
         state["launch_error"] = json!(self.launch_error);
         if state != self.published {
             self.ctx.publish_state(state.clone());

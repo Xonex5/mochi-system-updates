@@ -40,15 +40,21 @@ printf 'Press Enter to close. '
 read -r _
 "#;
 
-/// The full upgrade: the setting, or the AUR helper's, or pacman's.
-pub fn command(system: &System, setting: &str) -> String {
+/// The full upgrade: the setting as it is, or the AUR helper's, or pacman's,
+/// with the packages it needs to go through.
+pub fn command(system: &System, setting: &str, with: &[String]) -> String {
     if !setting.trim().is_empty() {
         return setting.trim().to_owned();
     }
-    match helper(system) {
+    let mut command = match helper(system) {
         Some((name, _)) => format!("{name} -Syu"),
         None => "sudo pacman -Syu".into(),
+    };
+    for name in with {
+        command.push(' ');
+        command.push_str(name);
     }
+    command
 }
 
 /// The terminal and the arguments that come before a command: the setting,
@@ -168,12 +174,14 @@ mod tests {
     #[test]
     fn finds_the_upgrade_command() {
         let fake = Fake::new();
-        assert_eq!(command(&fake.system, ""), "sudo pacman -Syu");
+        assert_eq!(command(&fake.system, "", &[]), "sudo pacman -Syu");
         fake.program("yay", "");
-        assert_eq!(command(&fake.system, " "), "yay -Syu");
+        assert_eq!(command(&fake.system, " ", &[]), "yay -Syu");
         fake.program("paru", "");
-        assert_eq!(command(&fake.system, ""), "paru -Syu");
-        assert_eq!(command(&fake.system, "topgrade"), "topgrade");
+        assert_eq!(command(&fake.system, "", &[]), "paru -Syu");
+        let with = ["runtime-10".to_owned(), "a".to_owned()];
+        assert_eq!(command(&fake.system, "", &with), "paru -Syu runtime-10 a");
+        assert_eq!(command(&fake.system, "topgrade", &with), "topgrade");
     }
 
     #[test]

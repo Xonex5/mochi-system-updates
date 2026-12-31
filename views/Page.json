@@ -63,6 +63,32 @@
         ]
       },
       {
+        "type": "row",
+        "if": "=payload.plan",
+        "gap": "medium",
+        "padding-x": "medium",
+        "padding-y": "small",
+        "radius": "field",
+        "background": "surface",
+        "children": [
+          {
+            "type": "symbol",
+            "name": "=payload.plan.stops ? 'block' : 'package_2'",
+            "size": 20,
+            "color": "=payload.plan.stops ? 'danger' : 'accent'"
+          },
+          {
+            "type": "column",
+            "grow": true,
+            "align": "stretch",
+            "children": [
+              {"type": "text", "wrap": true, "text": "=payload.plan.title", "weight": "title"},
+              {"type": "text", "for": "=payload.plan.reasons", "wrap": true, "text": "=format('{}.', item)", "size": "caption", "color": "muted"}
+            ]
+          }
+        ]
+      },
+      {
         "type": "text",
         "if": "=payload.launch_error",
         "wrap": true,
@@ -94,7 +120,7 @@
       {
         "type": "scroll",
         "if": "=payload.lines > 0",
-        "height": "=min(payload.lines * 32, max(160, 400 - (len(payload.reboot) > 0 ? 40 + len(payload.reboot) * 14 : 0) - (len(payload.errors) + (payload.launch_error ? 1 : 0)) * 22))",
+        "height": "=min(payload.lines * 32, max(160, 400 - (len(payload.reboot) > 0 ? 40 + len(payload.reboot) * 14 : 0) - (payload.plan ? 40 + len(payload.plan.reasons) * 14 : 0) - (len(payload.errors) + (payload.launch_error ? 1 : 0)) * 22))",
         "children": [
           {
             "type": "column",

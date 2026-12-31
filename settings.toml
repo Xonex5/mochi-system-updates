@@ -10,5 +10,6 @@
 # Empty takes $TERMINAL, or the first of kitty, ghostty, alacritty and foot.
 # terminal = []
 # What the Update button runs, in sh, like "paru -Syu && flatpak update".
-# Empty takes paru -Syu, yay -Syu or sudo pacman -Syu, whichever is installed.
+# Empty takes paru -Syu, yay -Syu or sudo pacman -Syu, whichever is installed,
+# with the packages the upgrade needs to go through.
 # command = ""

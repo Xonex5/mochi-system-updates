@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::packages::{self, Found};
+use crate::packages::{self, Found, Plan};
 use crate::system::System;
 
 /// Where packages come from, in the order the page lists them: an id and
@@ -26,6 +26,10 @@ pub const REBUILD: &str = "rebuild";
 const NETWORK: Duration = Duration::from_secs(3 * 60);
 /// `checkrebuild` runs `ldd` on every program of the AUR packages.
 const SCAN: Duration = Duration::from_secs(5 * 60);
+
+/// How many times to work the upgrade out again with more packages: what one
+/// of them brings can break something else.
+const ROUNDS: usize = 4;
 
 /// What each source gave, by id. A source whose program isn't installed is
 /// left out.
@@ -63,15 +67,77 @@ async fn repos(system: &System) -> Result<Found, String> {
     // checkupdates leaves out what IgnorePkg keeps back. Its databases are
     // fresh now, so pacman says it without a download.
     if let Some(pacman) = system.find("pacman") {
-        let mut command = Command::new(pacman);
+        let mut command = Command::new(&pacman);
         command
             .args(["-Qu", "--color", "never", "--dbpath"])
             .arg(&system.databases);
         if let Ok(output) = run(command, NETWORK).await {
             found.held = packages::updates(&output.printed).held;
         }
+        if !found.packages.is_empty() {
+            found.plan = plan(system, &pacman, &found).await;
+        }
     }
     Ok(found)
+}
+
+/// Works the upgrade out without doing it, on the same databases. When it
+/// breaks something, tries again with the package of that name: a library
+/// that moves to a new version often leaves the old one in a package of its
+/// own, like dotnet-runtime-10.0.
+async fn plan(system: &System, pacman: &Path, found: &Found) -> Plan {
+    let mut plan = Plan::default();
+    for _ in 0..ROUNDS {
+        let mut command = Command::new(pacman);
+        command
+            .args(["-Su", "--print", "--print-format", "%n"])
+            .args(["--noconfirm", "--color", "never", "--dbpath"])
+            .arg(&system.databases)
+            .arg("--")
+            .args(&plan.with);
+        let Ok(output) = run(command, NETWORK).await else {
+            break;
+        };
+        if output.code == Some(0) {
+            let names: Vec<&str> = output.printed.lines().map(str::trim).collect();
+            // Another package can answer to the name, and one that IgnorePkg
+            // keeps back gets in when it's asked for: neither is for this
+            // program to choose.
+            let fine = plan.with.iter().all(|name| names.contains(&name.as_str()))
+                && !found
+                    .held
+                    .iter()
+                    .any(|held| names.contains(&held.name.as_str()));
+            if fine {
+                return plan;
+            }
+            break;
+        }
+        let broken = packages::breaks(&output.printed);
+        // Anything else, like two packages in conflict, is a question pacman
+        // asks in the terminal.
+        if broken.is_empty() && plan.breaks.is_empty() {
+            return plan;
+        }
+        let mut more: Vec<String> = broken
+            .iter()
+            .map(|broken| broken.needs.clone())
+            .filter(|needs| packages::is_name(needs) && !plan.with.contains(needs))
+            .collect();
+        more.sort();
+        more.dedup();
+        for broken in broken {
+            if !plan.breaks.contains(&broken) {
+                plan.breaks.push(broken);
+            }
+        }
+        if more.is_empty() {
+            break;
+        }
+        plan.with.extend(more);
+    }
+    plan.with.clear();
+    plan
 }
 
 async fn aur(system: &System) -> Option<Result<Found, String>> {
@@ -115,7 +181,7 @@ async fn flatpak(system: &System) -> Option<Result<Found, String>> {
         }
         Ok(Found {
             packages: packages::flatpaks(&updates.printed, &installed.printed),
-            held: Vec::new(),
+            ..Found::default()
         })
     };
     Some(result.await)
@@ -126,7 +192,7 @@ async fn rebuild(system: &System) -> Option<Result<Found, String>> {
     Some(output.and_then(|output| match output.code {
         Some(0) => Ok(Found {
             packages: packages::rebuilds(&output.printed),
-            held: Vec::new(),
+            ..Found::default()
         }),
         _ => Err(explain(&output)),
     }))
@@ -330,6 +396,65 @@ mod tests {
         let found = result(&results, "repos").as_ref().unwrap();
         assert_eq!(found.packages.len(), 1);
         assert_eq!(found.held[0].name, "linux-cachyos");
+    }
+
+    /// What the plan is when `pacman -Su` runs `script`, with the packages
+    /// asked for in `$with`.
+    async fn planned(script: &str) -> Plan {
+        let fake = Fake::new();
+        fake.program("checkupdates", "echo 'runtime 10-1 -> 11-1'");
+        fake.program(
+            "pacman",
+            &format!(
+                "[ $1 = -Qu ] && echo 'driver 1-1 -> 2-1 [ignored]' && exit\n\
+                 while [ \"$1\" != -- ]; do shift; done; shift; with=\"$*\"\n{script}"
+            ),
+        );
+        let results = check(&fake.system).await;
+        result(&results, "repos").as_ref().unwrap().plan.clone()
+    }
+
+    const BREAKS: &str =
+        "echo \":: installing runtime (11-1) breaks dependency 'runtime-10' required by paint\"";
+
+    #[tokio::test]
+    async fn an_upgrade_that_breaks_something_takes_the_old_version_along() {
+        assert_eq!(planned("echo runtime").await, Plan::default());
+
+        let plan = planned(&format!(
+            "[ \"$with\" = runtime-10 ] && echo runtime && echo runtime-10 && exit\n{BREAKS}; exit 1"
+        ))
+        .await;
+        assert_eq!(plan.with, ["runtime-10"]);
+        assert_eq!(plan.breaks.len(), 1);
+        assert_eq!(plan.breaks[0].name, "paint");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_nothing_helps_is_blocked() {
+        // No such package, then another one that answers to its name, then
+        // one that brings what IgnorePkg keeps back.
+        for with in [
+            "echo 'error: target not found: runtime-10' >&2; exit 1",
+            "echo runtime; echo other; exit",
+            "echo runtime; echo runtime-10; echo driver; exit",
+        ] {
+            let plan = planned(&format!("[ \"$with\" ] && {{ {with}; }}\n{BREAKS}; exit 1")).await;
+            assert_eq!((plan.with.len(), plan.breaks.len()), (0, 1), "{with}");
+        }
+        // Only a name goes on the command line.
+        let plan = planned(
+            "[ \"$with\" ] && echo runtime && exit\n\
+             echo \":: removing a breaks dependency 'a>=2' required by b\"; exit 1",
+        )
+        .await;
+        assert_eq!((plan.with.len(), plan.breaks.len()), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_question_for_the_terminal_blocks_nothing() {
+        let plan = planned("echo 'error: unresolvable package conflicts detected' >&2; exit 1");
+        assert_eq!(plan.await, Plan::default());
     }
 
     #[tokio::test]
